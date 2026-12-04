@@ -2,6 +2,7 @@ package com.toystory3.nativeport;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.opengl.GLSurfaceView;
@@ -14,7 +15,6 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import androidx.documentfile.provider.DocumentFile;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -72,7 +72,6 @@ public class MainActivity extends Activity {
         });
         root.addView(glView);
 
-        // Panel Status & Tombol Folder di Kiri Atas
         LinearLayout uiLayer = new LinearLayout(this);
         uiLayer.setOrientation(LinearLayout.VERTICAL);
         uiLayer.setPadding(24, 24, 24, 24);
@@ -93,7 +92,6 @@ public class MainActivity extends Activity {
         uiLayer.addView(btnPickFolder);
         root.addView(uiLayer);
 
-        // Menu Utama NEW GAME di Tengah Layar
         LinearLayout menuBox = new LinearLayout(this);
         menuBox.setOrientation(LinearLayout.VERTICAL);
         menuBox.setGravity(Gravity.CENTER);
@@ -148,10 +146,10 @@ public class MainActivity extends Activity {
             btnPickFolder.setEnabled(false);
 
             new Thread(() -> {
-                DocumentFile picked = DocumentFile.fromTreeUri(this, treeUri);
-                DocumentFile usrdirDoc = findUsrdir(picked);
-                if (usrdirDoc != null) {
-                    copyDirectory(usrdirDoc, internalUsrdir);
+                String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                String targetDocId = findUsrdirDocId(treeUri, rootDocId);
+                if (targetDocId != null) {
+                    copyTreeDocuments(treeUri, targetDocId, internalUsrdir);
                 }
                 runOnUiThread(() -> {
                     btnPickFolder.setEnabled(true);
@@ -166,37 +164,61 @@ public class MainActivity extends Activity {
         }
     }
 
-    private DocumentFile findUsrdir(DocumentFile root) {
-        if (root == null) return null;
-        if ("USRDIR".equalsIgnoreCase(root.getName())) return root;
-        for (DocumentFile f : root.listFiles()) {
-            if (f.isDirectory()) {
-                if ("USRDIR".equalsIgnoreCase(f.getName())) return f;
-                if ("PSP_GAME".equalsIgnoreCase(f.getName())) {
-                    DocumentFile sub = f.findFile("USRDIR");
-                    if (sub != null) return sub;
+    private String findUsrdirDocId(Uri treeUri, String parentDocId) {
+        if (parentDocId.endsWith("USRDIR")) return parentDocId;
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        try (Cursor c = getContentResolver().query(childrenUri, new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+        }, null, null, null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    String docId = c.getString(0);
+                    String name = c.getString(1);
+                    String mime = c.getString(2);
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                        if ("USRDIR".equalsIgnoreCase(name)) return docId;
+                        if ("PSP_GAME".equalsIgnoreCase(name)) {
+                            String sub = findUsrdirDocId(treeUri, docId);
+                            if (sub != null) return sub;
+                        }
+                    }
                 }
             }
-        }
-        return root;
+        } catch (Exception ignored) {}
+        return parentDocId;
     }
 
-    private void copyDirectory(DocumentFile src, File dst) {
-        if (!dst.exists()) dst.mkdirs();
-        for (DocumentFile f : src.listFiles()) {
-            if (f.getName() == null) continue;
-            File out = new File(dst, f.getName());
-            if (f.isDirectory()) {
-                copyDirectory(f, out);
-            } else {
-                try (InputStream in = getContentResolver().openInputStream(f.getUri());
-                     OutputStream os = new FileOutputStream(out)) {
-                    byte[] buf = new byte[32768];
-                    int len;
-                    while ((len = in.read(buf)) > 0) os.write(buf, 0, len);
-                } catch (Exception ignored) {}
+    private void copyTreeDocuments(Uri treeUri, String parentDocId, File dstDir) {
+        if (!dstDir.exists()) dstDir.mkdirs();
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        try (Cursor c = getContentResolver().query(childrenUri, new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+        }, null, null, null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    String docId = c.getString(0);
+                    String name = c.getString(1);
+                    String mime = c.getString(2);
+                    if (name == null) continue;
+                    File outFile = new File(dstDir, name);
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                        copyTreeDocuments(treeUri, docId, outFile);
+                    } else {
+                        Uri fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                        try (InputStream in = getContentResolver().openInputStream(fileUri);
+                             OutputStream os = new FileOutputStream(outFile)) {
+                            byte[] buf = new byte[32768];
+                            int len;
+                            while ((len = in.read(buf)) > 0) os.write(buf, 0, len);
+                        } catch (Exception ignored) {}
+                    }
+                }
             }
-        }
+        } catch (Exception ignored) {}
     }
 
     public native String startEngine(String usrdirPath);
