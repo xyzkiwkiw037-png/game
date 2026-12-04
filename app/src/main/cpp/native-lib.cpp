@@ -24,29 +24,28 @@ static float g_playerY = 0.0f;
 static float g_playerZ = 3.0f;
 static float g_velY = 0.0f;
 static bool g_showWorld = true;
-static bool g_inBootMenu = true; // Layar booting awal sebelum masuk ke level 3D
 
 static GLuint g_prog = 0;
 static GLuint g_vbo = 0;
 static GLuint g_ebo = 0;
-static GLuint g_uiProg = 0;
-static GLuint g_uiVbo = 0;
-static GLuint g_iconTex = 0;
+static GLuint g_advenTex = 0;
+static GLuint g_buzzTex = 0;
 
 static const char* kVertShader = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aUv;
 uniform float uYaw;
 uniform float uAspect;
 uniform vec3 uCamOffset;
 out vec3 vWorldPos;
-out float vHeight;
+out vec2 vUv;
 void main() {
     float c = cos(uYaw);
     float s = sin(uYaw);
     vec3 p = vec3(aPos.x * c - aPos.z * s, aPos.y, aPos.x * s + aPos.z * c);
-    vHeight = aPos.y;
     p += uCamOffset;
     vWorldPos = p;
+    vUv = aUv;
     gl_Position = vec4(p.x / (max(p.z, 0.15) * uAspect), p.y / max(p.z, 0.15), (p.z - 0.1) / 120.0, 1.0);
 }
 )";
@@ -54,7 +53,8 @@ void main() {
 static const char* kFragShader = R"(#version 300 es
 precision mediump float;
 in vec3 vWorldPos;
-in float vHeight;
+in vec2 vUv;
+uniform sampler2D uTex;
 uniform vec3 uBaseColor;
 out vec4 fragColor;
 void main() {
@@ -62,28 +62,9 @@ void main() {
     vec3 dy = dFdy(vWorldPos);
     vec3 normal = normalize(cross(dx, dy));
     float light = clamp(abs(dot(normal, normalize(vec3(0.3, 0.9, -0.4)))), 0.35, 1.0);
-    vec3 tint = mix(uBaseColor * 0.75, uBaseColor * 1.25, clamp(vHeight + 0.5, 0.0, 1.0));
-    fragColor = vec4(tint * light, 1.0);
-}
-)";
-
-static const char* kUiVert = R"(#version 300 es
-layout(location = 0) in vec2 aPos;
-layout(location = 1) in vec2 aUv;
-out vec2 vUv;
-void main() {
-    vUv = aUv;
-    gl_Position = vec4(aPos, 0.0, 1.0);
-}
-)";
-
-static const char* kUiFrag = R"(#version 300 es
-precision mediump float;
-in vec2 vUv;
-uniform sampler2D uTex;
-out vec4 fragColor;
-void main() {
-    fragColor = texture(uTex, vUv);
+    vec3 texCol = texture(uTex, vUv).rgb;
+    vec3 mixed = mix(uBaseColor, texCol, 0.55);
+    fragColor = vec4(mixed * light, 1.0);
 }
 )";
 
@@ -92,6 +73,19 @@ static GLuint CompileShader(GLenum type, const char* src) {
     glShaderSource(s, 1, &src, nullptr);
     glCompileShader(s);
     return s;
+}
+
+static GLuint CreateTextureFromRgba(const std::vector<uint32_t>& rgba, int w, int h) {
+    if (rgba.empty() || w <= 0 || h <= 0) return 0;
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    return tex;
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -104,38 +98,32 @@ Java_com_toystory3_nativeport_MainActivity_startEngine(
     engine.ExecuteFile("Init.tsc");
     g_hud.LoadFromTsc(base + "/ResGame.tsc");
 
-    g_buzzDpp = DppParser::ParseIndexedMesh(base + "/DATAS/BUZZST.DPP", 6000);
-    g_advenDpp = DppParser::ParseIndexedMesh(base + "/WORLD/ADVEN1.DPP", 8000);
+    g_buzzDpp = DppParser::ParseFullPackage(base + "/DATAS/BUZZST.DPP", 6000);
+    g_advenDpp = DppParser::ParseFullPackage(base + "/WORLD/ADVEN1.DPP", 9000);
 
     env->ReleaseStringUTFChars(usrdirPath, path);
 
+    std::string chunkList;
+    for (size_t i = 0; i < g_advenDpp.chunks.size() && i < 6; ++i) {
+        chunkList += g_advenDpp.chunks[i].tag + " ";
+    }
+
     std::string status =
-        "BUZZST " + g_buzzDpp.dirSignature + " | Idx: " + std::to_string(g_buzzDpp.indices.size()) +
-        "\nADVEN1 " + g_advenDpp.dirSignature + " | Idx: " + std::to_string(g_advenDpp.indices.size()) +
-        "\n[BOOT SCREEN] Sentuh layar mana saja untuk mulai masuk ke dunia 3D!";
+        "ADVEN1 Chunks (" + std::to_string(g_advenDpp.chunkCount) + "): " + chunkList +
+        "\nMesh Tris: " + std::to_string(g_advenDpp.indices.size() / 3) +
+        " | PSP Texture: " + std::to_string(g_advenDpp.texW) + "x" + std::to_string(g_advenDpp.texH) + " Unswizzled" +
+        "\nKontrol: LeftStick=Jalan | RightStick=Kamera | Jump=Lompat | Action=Ganti ADVEN1/BUZZST";
     return env->NewStringUTF(status.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_toystory3_nativeport_MainActivity_uploadIconTexture(
-        JNIEnv* env, jobject, jintArray pixels, jint w, jint h) {
-    if (w <= 0 || h <= 0) return;
-    jint* ptr = env->GetIntArrayElements(pixels, nullptr);
-    if (g_iconTex == 0) glGenTextures(1, &g_iconTex);
-    glBindTexture(GL_TEXTURE_2D, g_iconTex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, ptr);
-    env->ReleaseIntArrayElements(pixels, ptr, JNI_ABORT);
-}
+        JNIEnv*, jobject, jintArray, jint, jint) {}
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_toystory3_nativeport_MainActivity_onTouchInput(
         JNIEnv* env, jobject, jfloat x, jfloat y, jboolean down) {
     g_isTouching = down;
-    if (down && g_inBootMenu) {
-        g_inBootMenu = false; // Keluar dari layar booting menuju gameplay 3D
-    }
     if (down && g_screenW > 0 && g_screenH > 0) {
         g_touchX = x / static_cast<float>(g_screenW);
         g_touchY = y / static_cast<float>(g_screenH);
@@ -144,14 +132,13 @@ Java_com_toystory3_nativeport_MainActivity_onTouchInput(
         g_touchY = -1.0f;
         g_activeButton = "NONE";
     }
-    std::string info = g_inBootMenu ? "BOOT MENU (Sentuh layar untuk START)"
-                                    : (g_activeButton + " | Mode: " + (g_showWorld ? "WORLD (ADVEN1)" : "HERO (BUZZST)"));
+    std::string info = g_activeButton + " | Paket: " + (g_showWorld ? "ADVEN1.DPP (World)" : "BUZZST.DPP (Buzz)");
     return env->NewStringUTF(info.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_toystory3_nativeport_MainActivity_onSurfaceCreated(JNIEnv*, jobject) {
-    glClearColor(0.08f, 0.16f, 0.30f, 1.0f);
+    glClearColor(0.14f, 0.26f, 0.44f, 1.0f);
     glEnable(GL_DEPTH_TEST);
 
     g_prog = glCreateProgram();
@@ -160,12 +147,6 @@ Java_com_toystory3_nativeport_MainActivity_onSurfaceCreated(JNIEnv*, jobject) {
     glLinkProgram(g_prog);
     glGenBuffers(1, &g_vbo);
     glGenBuffers(1, &g_ebo);
-
-    g_uiProg = glCreateProgram();
-    glAttachShader(g_uiProg, CompileShader(GL_VERTEX_SHADER, kUiVert));
-    glAttachShader(g_uiProg, CompileShader(GL_FRAGMENT_SHADER, kUiFrag));
-    glLinkProgram(g_uiProg);
-    glGenBuffers(1, &g_uiVbo);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -179,36 +160,19 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_toystory3_nativeport_MainActivity_onDrawFrame(JNIEnv*, jobject) {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    // Mode 1: Layar Booting Judul Asli (menampilkan ICON0.PNG di tengah layar)
-    if (g_inBootMenu) {
-        if (g_uiProg != 0 && g_iconTex != 0) {
-            glDisable(GL_DEPTH_TEST);
-            glUseProgram(g_uiProg);
-            glBindTexture(GL_TEXTURE_2D, g_iconTex);
-            float quad[] = {
-                -0.45f, -0.35f, 0.0f, 1.0f,
-                 0.45f, -0.35f, 1.0f, 1.0f,
-                -0.45f,  0.35f, 0.0f, 0.0f,
-                 0.45f,  0.35f, 1.0f, 0.0f
-            };
-            glBindBuffer(GL_ARRAY_BUFFER, g_uiVbo);
-            glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_DYNAMIC_DRAW);
-            glEnableVertexAttribArray(0);
-            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), nullptr);
-            glEnableVertexAttribArray(1);
-            glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-            glEnable(GL_DEPTH_TEST);
-        }
-        return;
+    if (g_advenTex == 0 && !g_advenDpp.textureRgba.empty()) {
+        g_advenTex = CreateTextureFromRgba(g_advenDpp.textureRgba, g_advenDpp.texW, g_advenDpp.texH);
+    }
+    if (g_buzzTex == 0 && !g_buzzDpp.textureRgba.empty()) {
+        g_buzzTex = CreateTextureFromRgba(g_buzzDpp.textureRgba, g_buzzDpp.texW, g_buzzDpp.texH);
     }
 
-    // Mode 2: Dunia 3D & Kontrol Karakter
     g_playerY += g_velY;
     if (g_playerY > 0.0f) g_velY -= 0.008f;
     else { g_playerY = 0.0f; g_velY = 0.0f; }
 
     const DppHeaderInfo& activePkg = g_showWorld ? g_advenDpp : g_buzzDpp;
+    GLuint activeTex = g_showWorld ? g_advenTex : g_buzzTex;
 
     if (g_prog != 0 && !activePkg.vertices.empty() && !activePkg.indices.empty()) {
         glUseProgram(g_prog);
@@ -221,12 +185,21 @@ Java_com_toystory3_nativeport_MainActivity_onDrawFrame(JNIEnv*, jobject) {
                     g_showWorld ? 0.72f : 0.92f,
                     g_showWorld ? 0.46f : 0.36f);
 
+        if (activeTex != 0) {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, activeTex);
+        }
+
         glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
         glBufferData(GL_ARRAY_BUFFER, activePkg.vertices.size() * sizeof(float), activePkg.vertices.data(), GL_DYNAMIC_DRAW);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ebo);
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, activePkg.indices.size() * sizeof(uint16_t), activePkg.indices.data(), GL_DYNAMIC_DRAW);
+
         glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), nullptr);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(3 * sizeof(float)));
+
         glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(activePkg.indices.size()), GL_UNSIGNED_SHORT, nullptr);
     }
 
