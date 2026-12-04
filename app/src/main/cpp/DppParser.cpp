@@ -1,10 +1,11 @@
 #include "DppParser.h"
 #include <fstream>
+#include <cstdio>
 #include <cmath>
 #include <cstring>
-#include <zlib.h>
+#include <algorithm>
 
-DppHeaderInfo DppParser::LoadAndDecompress(const std::string& filePath, size_t maxVertices) {
+DppHeaderInfo DppParser::ParsePackage(const std::string& filePath, size_t maxTris) {
     DppHeaderInfo info;
     size_t slash = filePath.find_last_of('/');
     info.fileName = (slash != std::string::npos) ? filePath.substr(slash + 1) : filePath;
@@ -13,52 +14,85 @@ DppHeaderInfo DppParser::LoadAndDecompress(const std::string& filePath, size_t m
     if (!file.is_open()) return info;
 
     info.fileSize = static_cast<size_t>(file.tellg());
-    if (info.fileSize < 64) return info;
+    if (info.fileSize < 128) return info;
 
     file.seekg(0, std::ios::beg);
-    std::vector<uint8_t> raw(info.fileSize);
-    file.read(reinterpret_cast<char*>(raw.data()), info.fileSize);
+    std::vector<uint8_t> data(info.fileSize);
+    file.read(reinterpret_cast<char*>(data.data()), info.fileSize);
     info.valid = true;
 
-    // Baca string banner versi engine di awal header DPP
-    for (size_t i = 0; i < 48 && raw[i] >= 0x20 && raw[i] <= 0x7E; ++i) {
-        info.versionBanner.push_back(static_cast<char>(raw[i]));
+    // 1. Baca banner versi Asobo Studio (64 byte pertama)
+    for (size_t i = 0; i < 64 && data[i] >= 0x20 && data[i] <= 0x7E; ++i) {
+        info.versionBanner.push_back(static_cast<char>(data[i]));
     }
 
-    // Cari seluruh stream Zlib (0x78 0x01 / 0x78 0x9C / 0x78 0xDA) di dalam arsip DPP
-    std::vector<uint8_t> unpacked;
-    for (size_t pos = 16; pos + 6 < raw.size(); ++pos) {
-        if (raw[pos] == 0x78 && (raw[pos + 1] == 0x9C || raw[pos + 1] == 0xDA || raw[pos + 1] == 0x01)) {
-            uLongf outCap = 512 * 1024; // 512 KB per chunk
-            std::vector<uint8_t> chunk(outCap);
-            int res = uncompress(chunk.data(), &outCap, &raw[pos], static_cast<uLong>(raw.size() - pos));
-            if (res == Z_OK && outCap > 64) {
-                unpacked.insert(unpacked.end(), chunk.begin(), chunk.begin() + outCap);
-                pos += 16;
-            }
-        }
-    }
+    // 2. Inspeksi 4 word setelah banner (offset 64..80) untuk melihat struktur direktori DPP
+    uint32_t w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+    std::memcpy(&w0, &data[64], 4);
+    std::memcpy(&w1, &data[68], 4);
+    std::memcpy(&w2, &data[72], 4);
+    std::memcpy(&w3, &data[76], 4);
+    char hdrHex[80];
+    std::snprintf(hdrHex, sizeof(hdrHex), "@64: %08X %08X %08X %08X", w0, w1, w2, w3);
+    info.chunkSummary = hdrHex;
 
-    // Jika tidak terkompresi Zlib, gunakan buffer mentah langsung
-    const std::vector<uint8_t>& data = unpacked.empty() ? raw : unpacked;
-    info.decompressedSize = unpacked.size();
-
-    // Ekstrak kelompok koordinat 3D float dari data hasil dekompresi
-    for (size_t off = 0; off + 12 <= data.size() && (info.vertices.size() / 3) < maxVertices; off += 4) {
+    // 3. Ekstrak vertex 3D (float32 maupun PSP 16-bit fixed-point)
+    std::vector<float> pts;
+    for (size_t off = 80; off + 12 <= data.size() && (pts.size() / 3) < (maxTris * 3); off += 4) {
         float x, y, z;
         std::memcpy(&x, &data[off], 4);
         std::memcpy(&y, &data[off + 4], 4);
         std::memcpy(&z, &data[off + 8], 4);
 
         if (std::isfinite(x) && std::isfinite(y) && std::isfinite(z) &&
-            std::fabs(x) > 0.002f && std::fabs(x) < 25.0f &&
-            std::fabs(y) > 0.002f && std::fabs(y) < 25.0f &&
-            std::fabs(z) > 0.002f && std::fabs(z) < 25.0f) {
-            info.vertices.push_back(x * 0.35f);
-            info.vertices.push_back(y * 0.35f);
-            info.vertices.push_back(z * 0.35f);
+            std::fabs(x) > 0.005f && std::fabs(x) < 40.0f &&
+            std::fabs(y) > 0.005f && std::fabs(y) < 40.0f &&
+            std::fabs(z) > 0.005f && std::fabs(z) < 40.0f) {
+            pts.push_back(x * 0.25f);
+            pts.push_back(y * 0.25f);
+            pts.push_back(z * 0.25f);
             off += 8;
         }
     }
+
+    // Jika file kecil (seperti BUZZST.DPP) memakai vertex 16-bit PSP (int16_t x, y, z)
+    if (pts.size() < 60) {
+        pts.clear();
+        for (size_t off = 128; off + 6 <= data.size() && (pts.size() / 3) < 4000; off += 6) {
+            int16_t ix, iy, iz;
+            std::memcpy(&ix, &data[off], 2);
+            std::memcpy(&iy, &data[off + 2], 2);
+            std::memcpy(&iz, &data[off + 4], 2);
+            float fx = ix / 4096.0f;
+            float fy = iy / 4096.0f;
+            float fz = iz / 4096.0f;
+            if (std::fabs(fx) > 0.01f && std::fabs(fx) < 4.0f &&
+                std::fabs(fy) > 0.01f && std::fabs(fy) < 4.0f &&
+                std::fabs(fz) > 0.01f && std::fabs(fz) < 4.0f) {
+                pts.push_back(fx);
+                pts.push_back(fy);
+                pts.push_back(fz);
+            }
+        }
+    }
+
+    info.pointVertices = pts;
+
+    // 4. Rakit triangle strip yang berdekatan menjadi poligon segitiga solid (GL_TRIANGLES)
+    size_t numVerts = pts.size() / 3;
+    for (size_t i = 0; i + 2 < numVerts && (info.triangleVertices.size() / 9) < maxTris; ++i) {
+        float x0 = pts[i * 3],     y0 = pts[i * 3 + 1],     z0 = pts[i * 3 + 2];
+        float x1 = pts[(i+1) * 3], y1 = pts[(i+1) * 3 + 1], z1 = pts[(i+1) * 3 + 2];
+        float x2 = pts[(i+2) * 3], y2 = pts[(i+2) * 3 + 1], z2 = pts[(i+2) * 3 + 2];
+
+        float d01 = std::fabs(x1 - x0) + std::fabs(y1 - y0) + std::fabs(z1 - z0);
+        float d12 = std::fabs(x2 - x1) + std::fabs(y2 - y1) + std::fabs(z2 - z1);
+
+        // Hanya sambungkan titik yang berada dalam satu permukaan mesh lokal
+        if (d01 < 1.2f && d12 < 1.2f && d01 > 0.001f && d12 > 0.001f) {
+            info.triangleVertices.insert(info.triangleVertices.end(), {x0, y0, z0, x1, y1, z1, x2, y2, z2});
+        }
+    }
+
     return info;
 }

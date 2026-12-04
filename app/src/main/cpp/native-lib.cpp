@@ -2,6 +2,7 @@
 #include <string>
 #include <vector>
 #include <cmath>
+#include <algorithm>
 #include <GLES3/gl3.h>
 #include "TscInterpreter.h"
 #include "HudSystem.h"
@@ -16,36 +17,43 @@ static float g_touchX = -1.0f;
 static float g_touchY = -1.0f;
 static bool g_isTouching = false;
 static std::string g_activeButton = "NONE";
-static float g_rotAngle = 0.0f;
-static float g_camDist = 2.8f;
+
+static float g_yaw = 0.0f;
+static float g_camX = 0.0f;
+static float g_camZ = 3.2f;
+static bool g_showWorld = true;
 
 static GLuint g_prog = 0;
 static GLuint g_vbo = 0;
 
 static const char* kVertShader = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
-uniform float uAngle;
+uniform float uYaw;
 uniform float uAspect;
-uniform float uDist;
-out float vDepth;
+uniform vec3 uCamOffset;
+out vec3 vWorldPos;
 void main() {
-    float c = cos(uAngle);
-    float s = sin(uAngle);
+    float c = cos(uYaw);
+    float s = sin(uYaw);
     vec3 p = vec3(aPos.x * c - aPos.z * s, aPos.y, aPos.x * s + aPos.z * c);
-    p.z += uDist;
-    vDepth = p.z;
-    gl_Position = vec4(p.x / (p.z * uAspect), p.y / p.z, (p.z - 0.1) / 100.0, 1.0);
-    gl_PointSize = 3.5;
+    p += uCamOffset;
+    vWorldPos = p;
+    gl_Position = vec4(p.x / (max(p.z, 0.15) * uAspect), p.y / max(p.z, 0.15), (p.z - 0.1) / 120.0, 1.0);
+    gl_PointSize = 3.0;
 }
 )";
 
 static const char* kFragShader = R"(#version 300 es
 precision mediump float;
-in float vDepth;
+in vec3 vWorldPos;
+uniform vec3 uBaseColor;
 out vec4 fragColor;
 void main() {
-    float shade = clamp(1.4 - (vDepth * 0.22), 0.25, 1.0);
-    fragColor = vec4(0.25 * shade, 0.95 * shade, 0.55 * shade, 1.0);
+    vec3 dx = dFdx(vWorldPos);
+    vec3 dy = dFdy(vWorldPos);
+    vec3 normal = normalize(cross(dx, dy));
+    float light = clamp(abs(dot(normal, normalize(vec3(0.4, 0.8, -0.5)))), 0.30, 1.0);
+    fragColor = vec4(uBaseColor * light, 1.0);
 }
 )";
 
@@ -63,22 +71,20 @@ Java_com_toystory3_nativeport_MainActivity_startEngine(
     std::string base(path);
 
     TscInterpreter engine(base);
-    bool initOk = engine.ExecuteFile("Init.tsc");
+    engine.ExecuteFile("Init.tsc");
     g_hud.LoadFromTsc(base + "/ResGame.tsc");
 
-    g_buzzDpp = DppParser::LoadAndDecompress(base + "/DATAS/BUZZST.DPP", 12000);
-    g_advenDpp = DppParser::LoadAndDecompress(base + "/WORLD/ADVEN1.DPP", 12000);
+    g_buzzDpp = DppParser::ParsePackage(base + "/DATAS/BUZZST.DPP", 4000);
+    g_advenDpp = DppParser::ParsePackage(base + "/WORLD/ADVEN1.DPP", 8000);
 
     env->ReleaseStringUTFChars(usrdirPath, path);
 
     std::string status =
-        "Engine: " + g_buzzDpp.versionBanner +
-        "\nBUZZST.DPP: " + std::to_string(g_buzzDpp.fileSize / 1024) + " KB -> Unpacked: " +
-        std::to_string(g_buzzDpp.decompressedSize / 1024) + " KB (" +
-        std::to_string(g_buzzDpp.vertices.size() / 3) + " vertex)" +
-        "\nADVEN1.DPP: " + std::to_string(g_advenDpp.fileSize / 1024) + " KB -> Unpacked: " +
-        std::to_string(g_advenDpp.decompressedSize / 1024) + " KB (" +
-        std::to_string(g_advenDpp.vertices.size() / 3) + " vertex)";
+        "BUZZST (" + std::to_string(g_buzzDpp.fileSize / 1024) + "KB) " + g_buzzDpp.chunkSummary +
+        " | Tris: " + std::to_string(g_buzzDpp.triangleVertices.size() / 9) +
+        "\nADVEN1 (" + std::to_string(g_advenDpp.fileSize / 1024) + "KB) " + g_advenDpp.chunkSummary +
+        " | Tris: " + std::to_string(g_advenDpp.triangleVertices.size() / 9) +
+        "\nMode Aktif: " + std::string(g_showWorld ? "WORLD (ADVEN1.DPP)" : "KARAKTER (BUZZST.DPP)") + " [Sentuh Action untuk ganti]";
     return env->NewStringUTF(status.c_str());
 }
 
@@ -89,18 +95,18 @@ Java_com_toystory3_nativeport_MainActivity_onTouchInput(
     if (down && g_screenW > 0 && g_screenH > 0) {
         g_touchX = x / static_cast<float>(g_screenW);
         g_touchY = y / static_cast<float>(g_screenH);
-        g_rotAngle += 0.06f;
     } else {
         g_touchX = -1.0f;
         g_touchY = -1.0f;
         g_activeButton = "NONE";
     }
-    return env->NewStringUTF(g_activeButton.c_str());
+    std::string info = g_activeButton + " | Mode: " + (g_showWorld ? "ADVEN1" : "BUZZST");
+    return env->NewStringUTF(info.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_toystory3_nativeport_MainActivity_onSurfaceCreated(JNIEnv*, jobject) {
-    glClearColor(0.06f, 0.10f, 0.18f, 1.0f);
+    glClearColor(0.12f, 0.22f, 0.36f, 1.0f);
     glEnable(GL_DEPTH_TEST);
     GLuint vs = CompileShader(GL_VERTEX_SHADER, kVertShader);
     GLuint fs = CompileShader(GL_FRAGMENT_SHADER, kFragShader);
@@ -122,26 +128,31 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_toystory3_nativeport_MainActivity_onDrawFrame(JNIEnv*, jobject) {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    const auto& activeVerts = !g_buzzDpp.vertices.empty() ? g_buzzDpp.vertices : g_advenDpp.vertices;
+    const DppHeaderInfo& activePkg = g_showWorld ? g_advenDpp : g_buzzDpp;
 
-    if (g_prog != 0 && !activeVerts.empty()) {
+    if (g_prog != 0 && !activePkg.triangleVertices.empty()) {
         glUseProgram(g_prog);
-        g_rotAngle += 0.012f;
         float aspect = (g_screenH > 0) ? static_cast<float>(g_screenW) / g_screenH : 1.77f;
-        glUniform1f(glGetUniformLocation(g_prog, "uAngle"), g_rotAngle);
+        glUniform1f(glGetUniformLocation(g_prog, "uYaw"), g_yaw);
         glUniform1f(glGetUniformLocation(g_prog, "uAspect"), aspect);
-        glUniform1f(glGetUniformLocation(g_prog, "uDist"), g_camDist);
+        glUniform3f(glGetUniformLocation(g_prog, "uCamOffset"), g_camX, -0.2f, g_camZ);
+
+        if (g_showWorld) {
+            glUniform3f(glGetUniformLocation(g_prog, "uBaseColor"), 0.85f, 0.72f, 0.48f); // Warna ruangan kayu/mainan
+        } else {
+            glUniform3f(glGetUniformLocation(g_prog, "uBaseColor"), 0.45f, 0.90f, 0.35f); // Hijau-putih Buzz Lightyear
+        }
 
         glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
         glBufferData(GL_ARRAY_BUFFER,
-                     activeVerts.size() * sizeof(float),
-                     activeVerts.data(), GL_DYNAMIC_DRAW);
+                     activePkg.triangleVertices.size() * sizeof(float),
+                     activePkg.triangleVertices.data(), GL_DYNAMIC_DRAW);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
-        glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(activeVerts.size() / 3));
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(activePkg.triangleVertices.size() / 3));
     }
 
-    // Render HUD & VirtualPad
+    // Render HUD & VirtualPad + Kontrol Kamera 3D
     glDisable(GL_DEPTH_TEST);
     glEnable(GL_SCISSOR_TEST);
     if (!g_isTouching) g_activeButton = "NONE";
@@ -162,8 +173,18 @@ Java_com_toystory3_nativeport_MainActivity_onDrawFrame(JNIEnv*, jobject) {
 
             if (hit && dlg.name == "Dialog_VirtualPad") {
                 g_activeButton = w.name;
-                if (w.name == "LeftStick") g_camDist = std::max(1.2f, g_camDist - 0.05f);
-                if (w.name == "RightStick") g_camDist = std::min(8.0f, g_camDist + 0.05f);
+                if (w.name == "LeftStick") {
+                    float relX = (g_touchX - (w.x + w.w * 0.5f)) / (w.w * 0.5f);
+                    float relY = (g_touchY - (w.y + w.h * 0.5f)) / (w.h * 0.5f);
+                    g_camX -= relX * 0.06f;
+                    g_camZ = std::max(0.5f, g_camZ + relY * 0.06f);
+                } else if (w.name == "RightStick") {
+                    float relX = (g_touchX - (w.x + w.w * 0.5f)) / (w.w * 0.5f);
+                    g_yaw += relX * 0.05f;
+                } else if (w.name == "Action") {
+                    g_showWorld = !g_showWorld;
+                    g_isTouching = false; // cegah toggle berulang dalam satu sentuhan
+                }
             }
 
             int px = static_cast<int>(w.x * g_screenW);
@@ -184,5 +205,5 @@ Java_com_toystory3_nativeport_MainActivity_onDrawFrame(JNIEnv*, jobject) {
     }
     glDisable(GL_SCISSOR_TEST);
     glEnable(GL_DEPTH_TEST);
-    glClearColor(0.06f, 0.10f, 0.18f, 1.0f);
+    glClearColor(0.12f, 0.22f, 0.36f, 1.0f);
 }
