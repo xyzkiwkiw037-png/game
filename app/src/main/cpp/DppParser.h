@@ -16,17 +16,18 @@ struct DppHeaderInfo {
     size_t fileSize = 0;
     uint32_t chunkCount = 0;
     std::vector<DppChunkEntry> chunks;
-    std::vector<float> vertices;       // x, y, z, u, v (5 float per vertex)
+    std::vector<float> vertices;       // x, y, z, u, v (5 float per vertex, Y-Up)
     std::vector<uint16_t> indices;     // urutan indeks segitiga solid
     std::vector<uint32_t> textureRgba; // tekstur dekode 128x128 RGBA8888
     int texW = 0;
     int texH = 0;
-    float centerX = 0.0f;
-    float centerY = 0.0f;
-    float centerZ = 0.0f;
+    float minY = 0.0f;
+    float maxY = 0.0f;
 };
 
 class DppParser {
 public:
     static DppHeaderInfo ParseFullPackage(const std::string& filePath, size_t maxVerts = 14000, float targetRadius = 4.0f);
+    // Hitung ketinggian lantai di posisi (worldX, worldZ) dari segitiga mesh arena
+    static float SampleFloorHeight(const DppHeaderInfo& worldMesh, float worldX, float worldZ, float fallbackY);
 };

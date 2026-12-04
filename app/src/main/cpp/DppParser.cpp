@@ -31,19 +31,6 @@ DppHeaderInfo DppParser::ParseFullPackage(const std::string& filePath, size_t ma
     std::memcpy(&info.chunkCount, &data[0x104], 4);
     if (info.chunkCount > 256) info.chunkCount = 256;
 
-    for (uint32_t i = 0; i < info.chunkCount; ++i) {
-        size_t entryOff = 0x108 + i * 16;
-        if (entryOff + 16 > data.size()) break;
-        DppChunkEntry ce;
-        std::memcpy(&ce.id, &data[entryOff], 4);
-        std::memcpy(&ce.size, &data[entryOff + 4], 4);
-        std::memcpy(&ce.offset, &data[entryOff + 8], 4);
-        char tagBuf[24];
-        std::snprintf(tagBuf, sizeof(tagBuf), "#%u(%uKB)", i, ce.size / 1024);
-        ce.tag = tagBuf;
-        info.chunks.push_back(ce);
-    }
-
     // Dekode bank tekstur PSP (128x128 unswizzled)
     size_t texOffset = (data.size() > 0x40000) ? 0x20000 : ((data.size() / 2) & ~0xF);
     if (texOffset + (128 * 128 * 2) <= data.size()) {
@@ -63,22 +50,23 @@ DppHeaderInfo DppParser::ParseFullPackage(const std::string& filePath, size_t ma
         }
     }
 
-    // Kumpulkan koordinat 3D mentah dari seluruh paket
+    // Kumpulkan koordinat 3D dan konversi Z-Up (PSP Asobo) -> Y-Up (OpenGL)
     std::vector<float> rawPts;
-    size_t step = (data.size() > 1000000) ? 12 : 4; // sampling merata untuk file besar
+    size_t step = (data.size() > 1000000) ? 12 : 4;
     for (size_t off = 0x800; off + 12 <= data.size() && (rawPts.size() / 3) < maxVerts; off += step) {
-        float x, y, z;
-        std::memcpy(&x, &data[off], 4);
-        std::memcpy(&y, &data[off + 4], 4);
-        std::memcpy(&z, &data[off + 8], 4);
+        float px, py, pz;
+        std::memcpy(&px, &data[off], 4);
+        std::memcpy(&py, &data[off + 4], 4);
+        std::memcpy(&pz, &data[off + 8], 4);
 
-        if (std::isfinite(x) && std::isfinite(y) && std::isfinite(z) &&
-            std::fabs(x) > 0.005f && std::fabs(x) < 120.0f &&
-            std::fabs(y) > 0.005f && std::fabs(y) < 120.0f &&
-            std::fabs(z) > 0.005f && std::fabs(z) < 120.0f) {
-            rawPts.push_back(x);
-            rawPts.push_back(y);
-            rawPts.push_back(z);
+        if (std::isfinite(px) && std::isfinite(py) && std::isfinite(pz) &&
+            std::fabs(px) > 0.005f && std::fabs(px) < 120.0f &&
+            std::fabs(py) > 0.005f && std::fabs(py) < 120.0f &&
+            std::fabs(pz) > 0.005f && std::fabs(pz) < 120.0f) {
+            // Tukar Z (tinggi PSP) menjadi Y (tinggi OpenGL)
+            rawPts.push_back(px);
+            rawPts.push_back(pz);
+            rawPts.push_back(py);
         }
     }
 
@@ -94,13 +82,12 @@ DppHeaderInfo DppParser::ParseFullPackage(const std::string& filePath, size_t ma
                 std::fabs(fy) > 0.01f && std::fabs(fy) < 10.0f &&
                 std::fabs(fz) > 0.01f && std::fabs(fz) < 10.0f) {
                 rawPts.push_back(fx);
-                rawPts.push_back(fy);
                 rawPts.push_back(fz);
+                rawPts.push_back(fy);
             }
         }
     }
 
-    // Hitung bounding box untuk auto-center & normalisasi skala arena/karakter
     size_t vertCount = rawPts.size() / 3;
     if (vertCount > 0) {
         float minX = rawPts[0], maxX = rawPts[0];
@@ -117,18 +104,20 @@ DppHeaderInfo DppParser::ParseFullPackage(const std::string& filePath, size_t ma
         float maxExtent = std::max({maxX - minX, maxY - minY, maxZ - minZ, 0.01f});
         float normScale = (targetRadius * 2.0f) / maxExtent;
 
+        info.minY = (minY - cy) * normScale;
+        info.maxY = (maxY - cy) * normScale;
+
         for (size_t i = 0; i < vertCount; ++i) {
             float vx = (rawPts[i * 3] - cx) * normScale;
             float vy = (rawPts[i * 3 + 1] - cy) * normScale;
             float vz = (rawPts[i * 3 + 2] - cz) * normScale;
             float u = std::fabs(std::fmod(vx * 0.5f + 0.5f, 1.0f));
-            float v = std::fabs(std::fmod(vy * 0.5f + 0.5f, 1.0f));
+            float v = std::fabs(std::fmod(vz * 0.5f + 0.5f, 1.0f));
             info.vertices.insert(info.vertices.end(), {vx, vy, vz, u, v});
         }
     }
 
-    // Bangun index buffer segitiga solid
-    float maxEdge = targetRadius * 0.38f;
+    float maxEdge = targetRadius * 0.36f;
     for (size_t i = 0; i + 2 < vertCount; ++i) {
         float x0 = info.vertices[i * 5],     y0 = info.vertices[i * 5 + 1],     z0 = info.vertices[i * 5 + 2];
         float x1 = info.vertices[(i+1) * 5], y1 = info.vertices[(i+1) * 5 + 1], z1 = info.vertices[(i+1) * 5 + 2];
@@ -146,4 +135,26 @@ DppHeaderInfo DppParser::ParseFullPackage(const std::string& filePath, size_t ma
     }
 
     return info;
+}
+
+float DppParser::SampleFloorHeight(const DppHeaderInfo& worldMesh, float worldX, float worldZ, float fallbackY) {
+    float bestY = fallbackY;
+    float bestDistSq = 0.65f * 0.65f; // radius deteksi pijakan di bawah kaki karakter
+    size_t vCount = worldMesh.vertices.size() / 5;
+    for (size_t i = 0; i < vCount; i += 2) {
+        float vx = worldMesh.vertices[i * 5];
+        float vy = worldMesh.vertices[i * 5 + 1];
+        float vz = worldMesh.vertices[i * 5 + 2];
+        // Ambil titik permukaan bawah/lantai (di bawah tengah ruangan)
+        if (vy <= 0.15f) {
+            float dx = vx - worldX;
+            float dz = vz - worldZ;
+            float d2 = dx * dx + dz * dz;
+            if (d2 < bestDistSq) {
+                bestDistSq = d2;
+                bestY = vy;
+            }
+        }
+    }
+    return bestY;
 }
