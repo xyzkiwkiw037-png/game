@@ -17,6 +17,7 @@ static float g_touchY = -1.0f;
 static bool g_isTouching = false;
 static std::string g_activeButton = "NONE";
 static float g_rotAngle = 0.0f;
+static float g_camDist = 2.8f;
 
 static GLuint g_prog = 0;
 static GLuint g_vbo = 0;
@@ -25,21 +26,26 @@ static const char* kVertShader = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
 uniform float uAngle;
 uniform float uAspect;
+uniform float uDist;
+out float vDepth;
 void main() {
     float c = cos(uAngle);
     float s = sin(uAngle);
     vec3 p = vec3(aPos.x * c - aPos.z * s, aPos.y, aPos.x * s + aPos.z * c);
-    p.z += 2.5;
+    p.z += uDist;
+    vDepth = p.z;
     gl_Position = vec4(p.x / (p.z * uAspect), p.y / p.z, (p.z - 0.1) / 100.0, 1.0);
-    gl_PointSize = 3.0;
+    gl_PointSize = 3.5;
 }
 )";
 
 static const char* kFragShader = R"(#version 300 es
 precision mediump float;
+in float vDepth;
 out vec4 fragColor;
 void main() {
-    fragColor = vec4(0.35, 1.0, 0.55, 1.0);
+    float shade = clamp(1.4 - (vDepth * 0.22), 0.25, 1.0);
+    fragColor = vec4(0.25 * shade, 0.95 * shade, 0.55 * shade, 1.0);
 }
 )";
 
@@ -60,16 +66,19 @@ Java_com_toystory3_nativeport_MainActivity_startEngine(
     bool initOk = engine.ExecuteFile("Init.tsc");
     g_hud.LoadFromTsc(base + "/ResGame.tsc");
 
-    g_buzzDpp = DppParser::InspectAndExtractPreview(base + "/DATAS/BUZZST.DPP", 2500);
-    g_advenDpp = DppParser::InspectAndExtractPreview(base + "/WORLD/ADVEN1.DPP", 2500);
+    g_buzzDpp = DppParser::LoadAndDecompress(base + "/DATAS/BUZZST.DPP", 12000);
+    g_advenDpp = DppParser::LoadAndDecompress(base + "/WORLD/ADVEN1.DPP", 12000);
 
     env->ReleaseStringUTFChars(usrdirPath, path);
 
     std::string status =
-        "Init.tsc: " + std::string(initOk ? "OK" : "GAGAL") +
-        " | BUZZST.DPP (" + std::to_string(g_buzzDpp.fileSize / 1024) + " KB): " + g_buzzDpp.magicHex +
-        "\nADVEN1.DPP (" + std::to_string(g_advenDpp.fileSize / 1024) + " KB): " + g_advenDpp.magicHex +
-        "\nVertex 3D terdeteksi: " + std::to_string(g_buzzDpp.extractedVertices.size() / 3);
+        "Engine: " + g_buzzDpp.versionBanner +
+        "\nBUZZST.DPP: " + std::to_string(g_buzzDpp.fileSize / 1024) + " KB -> Unpacked: " +
+        std::to_string(g_buzzDpp.decompressedSize / 1024) + " KB (" +
+        std::to_string(g_buzzDpp.vertices.size() / 3) + " vertex)" +
+        "\nADVEN1.DPP: " + std::to_string(g_advenDpp.fileSize / 1024) + " KB -> Unpacked: " +
+        std::to_string(g_advenDpp.decompressedSize / 1024) + " KB (" +
+        std::to_string(g_advenDpp.vertices.size() / 3) + " vertex)";
     return env->NewStringUTF(status.c_str());
 }
 
@@ -80,7 +89,7 @@ Java_com_toystory3_nativeport_MainActivity_onTouchInput(
     if (down && g_screenW > 0 && g_screenH > 0) {
         g_touchX = x / static_cast<float>(g_screenW);
         g_touchY = y / static_cast<float>(g_screenH);
-        g_rotAngle += 0.08f;
+        g_rotAngle += 0.06f;
     } else {
         g_touchX = -1.0f;
         g_touchY = -1.0f;
@@ -92,6 +101,7 @@ Java_com_toystory3_nativeport_MainActivity_onTouchInput(
 extern "C" JNIEXPORT void JNICALL
 Java_com_toystory3_nativeport_MainActivity_onSurfaceCreated(JNIEnv*, jobject) {
     glClearColor(0.06f, 0.10f, 0.18f, 1.0f);
+    glEnable(GL_DEPTH_TEST);
     GLuint vs = CompileShader(GL_VERTEX_SHADER, kVertShader);
     GLuint fs = CompileShader(GL_FRAGMENT_SHADER, kFragShader);
     g_prog = glCreateProgram();
@@ -112,24 +122,27 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_toystory3_nativeport_MainActivity_onDrawFrame(JNIEnv*, jobject) {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    // 1. Render Point-Cloud / Mesh 3D dari BUZZST.DPP di tengah layar
-    if (g_prog != 0 && !g_buzzDpp.extractedVertices.empty()) {
+    const auto& activeVerts = !g_buzzDpp.vertices.empty() ? g_buzzDpp.vertices : g_advenDpp.vertices;
+
+    if (g_prog != 0 && !activeVerts.empty()) {
         glUseProgram(g_prog);
-        g_rotAngle += 0.015f;
+        g_rotAngle += 0.012f;
         float aspect = (g_screenH > 0) ? static_cast<float>(g_screenW) / g_screenH : 1.77f;
         glUniform1f(glGetUniformLocation(g_prog, "uAngle"), g_rotAngle);
         glUniform1f(glGetUniformLocation(g_prog, "uAspect"), aspect);
+        glUniform1f(glGetUniformLocation(g_prog, "uDist"), g_camDist);
 
         glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
         glBufferData(GL_ARRAY_BUFFER,
-                     g_buzzDpp.extractedVertices.size() * sizeof(float),
-                     g_buzzDpp.extractedVertices.data(), GL_DYNAMIC_DRAW);
+                     activeVerts.size() * sizeof(float),
+                     activeVerts.data(), GL_DYNAMIC_DRAW);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
-        glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(g_buzzDpp.extractedVertices.size() / 3));
+        glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(activeVerts.size() / 3));
     }
 
-    // 2. Render HUD & VirtualPad
+    // Render HUD & VirtualPad
+    glDisable(GL_DEPTH_TEST);
     glEnable(GL_SCISSOR_TEST);
     if (!g_isTouching) g_activeButton = "NONE";
 
@@ -149,6 +162,8 @@ Java_com_toystory3_nativeport_MainActivity_onDrawFrame(JNIEnv*, jobject) {
 
             if (hit && dlg.name == "Dialog_VirtualPad") {
                 g_activeButton = w.name;
+                if (w.name == "LeftStick") g_camDist = std::max(1.2f, g_camDist - 0.05f);
+                if (w.name == "RightStick") g_camDist = std::min(8.0f, g_camDist + 0.05f);
             }
 
             int px = static_cast<int>(w.x * g_screenW);
@@ -168,5 +183,6 @@ Java_com_toystory3_nativeport_MainActivity_onDrawFrame(JNIEnv*, jobject) {
         }
     }
     glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_DEPTH_TEST);
     glClearColor(0.06f, 0.10f, 0.18f, 1.0f);
 }

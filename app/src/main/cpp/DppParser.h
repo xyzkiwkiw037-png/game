@@ -7,15 +7,12 @@ struct DppHeaderInfo {
     bool valid = false;
     std::string fileName;
     size_t fileSize = 0;
-    std::string magicHex;
-    uint32_t word0 = 0;
-    uint32_t word1 = 0;
-    uint32_t word2 = 0;
-    uint32_t word3 = 0;
-    std::vector<float> extractedVertices; // x, y, z triplets untuk preview 3D
+    size_t decompressedSize = 0;
+    std::string versionBanner;
+    std::vector<float> vertices; // x, y, z triplets
 };
 
 class DppParser {
 public:
-    static DppHeaderInfo InspectAndExtractPreview(const std::string& filePath, size_t maxVertices = 3000);
+    static DppHeaderInfo LoadAndDecompress(const std::string& filePath, size_t maxVertices = 12000);
 };
