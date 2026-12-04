@@ -7,13 +7,13 @@ struct DppHeaderInfo {
     bool valid = false;
     std::string fileName;
     size_t fileSize = 0;
-    std::string versionBanner;
-    std::string chunkSummary;
-    std::vector<float> triangleVertices; // 9 float per segitiga (x,y,z x 3)
-    std::vector<float> pointVertices;    // 3 float per vertex
+    size_t dataStartOffset = 0;
+    std::string dirSignature;
+    std::vector<float> vertices;      // x, y, z per vertex unik
+    std::vector<uint16_t> indices;    // urutan indeks segitiga solid
 };
 
 class DppParser {
 public:
-    static DppHeaderInfo ParsePackage(const std::string& filePath, size_t maxTris = 6000);
+    static DppHeaderInfo ParseIndexedMesh(const std::string& filePath, size_t maxVerts = 8000);
 };
