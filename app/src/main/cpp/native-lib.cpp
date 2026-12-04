@@ -18,12 +18,18 @@ static float g_touchY = -1.0f;
 static bool g_isTouching = false;
 static std::string g_activeButton = "NONE";
 
-static float g_yaw = 0.0f;
-static float g_playerX = 0.0f;
-static float g_playerY = 0.0f;
-static float g_playerZ = 3.0f;
+// State Gameplay (Posisi Karakter & Dunia)
+static float g_camYaw = 0.0f;
+static float g_heroX = 0.0f;
+static float g_heroY = 0.0f;
+static float g_heroZ = 0.0f;
 static float g_velY = 0.0f;
-static bool g_showWorld = true;
+static int g_starScore = 0;
+static int g_laserTimer = 0;
+
+// Target Bintang Koleksi di Arena
+static float g_starX = 1.2f;
+static float g_starZ = 1.5f;
 
 static GLuint g_prog = 0;
 static GLuint g_vbo = 0;
@@ -36,14 +42,16 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec2 aUv;
 uniform float uYaw;
 uniform float uAspect;
-uniform vec3 uCamOffset;
+uniform vec3 uObjPos;
+uniform vec3 uCamPos;
 out vec3 vWorldPos;
 out vec2 vUv;
 void main() {
+    vec3 world = aPos + uObjPos - uCamPos;
     float c = cos(uYaw);
     float s = sin(uYaw);
-    vec3 p = vec3(aPos.x * c - aPos.z * s, aPos.y, aPos.x * s + aPos.z * c);
-    p += uCamOffset;
+    vec3 p = vec3(world.x * c - world.z * s, world.y, world.x * s + world.z * c);
+    p.z += 3.2;
     vWorldPos = p;
     vUv = aUv;
     gl_Position = vec4(p.x / (max(p.z, 0.15) * uAspect), p.y / max(p.z, 0.15), (p.z - 0.1) / 120.0, 1.0);
@@ -63,7 +71,7 @@ void main() {
     vec3 normal = normalize(cross(dx, dy));
     float light = clamp(abs(dot(normal, normalize(vec3(0.3, 0.9, -0.4)))), 0.35, 1.0);
     vec3 texCol = texture(uTex, vUv).rgb;
-    vec3 mixed = mix(uBaseColor, texCol, 0.55);
+    vec3 mixed = mix(uBaseColor, texCol, 0.50);
     fragColor = vec4(mixed * light, 1.0);
 }
 )";
@@ -88,6 +96,29 @@ static GLuint CreateTextureFromRgba(const std::vector<uint32_t>& rgba, int w, in
     return tex;
 }
 
+static void DrawMesh(const DppHeaderInfo& pkg, GLuint tex, float ox, float oy, float oz, float r, float g, float b) {
+    if (pkg.vertices.empty() || pkg.indices.empty()) return;
+    glUniform3f(glGetUniformLocation(g_prog, "uObjPos"), ox, oy, oz);
+    glUniform3f(glGetUniformLocation(g_prog, "uBaseColor"), r, g, b);
+
+    if (tex != 0) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex);
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+    glBufferData(GL_ARRAY_BUFFER, pkg.vertices.size() * sizeof(float), pkg.vertices.data(), GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ebo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, pkg.indices.size() * sizeof(uint16_t), pkg.indices.data(), GL_DYNAMIC_DRAW);
+
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(3 * sizeof(float)));
+
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(pkg.indices.size()), GL_UNSIGNED_SHORT, nullptr);
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_toystory3_nativeport_MainActivity_startEngine(
         JNIEnv* env, jobject, jstring usrdirPath) {
@@ -98,27 +129,21 @@ Java_com_toystory3_nativeport_MainActivity_startEngine(
     engine.ExecuteFile("Init.tsc");
     g_hud.LoadFromTsc(base + "/ResGame.tsc");
 
-    g_buzzDpp = DppParser::ParseFullPackage(base + "/DATAS/BUZZST.DPP", 6000);
-    g_advenDpp = DppParser::ParseFullPackage(base + "/WORLD/ADVEN1.DPP", 9000);
+    // Skala arena ADVEN1 = radius 5.5 unit, skala karakter BUZZST = radius 0.65 unit
+    g_advenDpp = DppParser::ParseFullPackage(base + "/WORLD/ADVEN1.DPP", 12000, 5.5f);
+    g_buzzDpp = DppParser::ParseFullPackage(base + "/DATAS/BUZZST.DPP", 6000, 0.65f);
 
     env->ReleaseStringUTFChars(usrdirPath, path);
 
-    std::string chunkList;
-    for (size_t i = 0; i < g_advenDpp.chunks.size() && i < 6; ++i) {
-        chunkList += g_advenDpp.chunks[i].tag + " ";
-    }
-
     std::string status =
-        "ADVEN1 Chunks (" + std::to_string(g_advenDpp.chunkCount) + "): " + chunkList +
-        "\nMesh Tris: " + std::to_string(g_advenDpp.indices.size() / 3) +
-        " | PSP Texture: " + std::to_string(g_advenDpp.texW) + "x" + std::to_string(g_advenDpp.texH) + " Unswizzled" +
-        "\nKontrol: LeftStick=Jalan | RightStick=Kamera | Jump=Lompat | Action=Ganti ADVEN1/BUZZST";
+        "WORLD: ADVEN1 (" + std::to_string(g_advenDpp.indices.size() / 3) + " tris) + HERO: BUZZST (" +
+        std::to_string(g_buzzDpp.indices.size() / 3) + " tris)" +
+        "\nMisi: Gerakkan Buzz (LeftStick) ke target Bintang Emas atau tembak (Laser/Action)!";
     return env->NewStringUTF(status.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_toystory3_nativeport_MainActivity_uploadIconTexture(
-        JNIEnv*, jobject, jintArray, jint, jint) {}
+Java_com_toystory3_nativeport_MainActivity_uploadIconTexture(JNIEnv*, jobject, jintArray, jint, jint) {}
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_toystory3_nativeport_MainActivity_onTouchInput(
@@ -132,13 +157,15 @@ Java_com_toystory3_nativeport_MainActivity_onTouchInput(
         g_touchY = -1.0f;
         g_activeButton = "NONE";
     }
-    std::string info = g_activeButton + " | Paket: " + (g_showWorld ? "ADVEN1.DPP (World)" : "BUZZST.DPP (Buzz)");
+    std::string info = "Tombol: " + g_activeButton + " | Skor Bintang: " + std::to_string(g_starScore) +
+                       " | Posisi Buzz: (" + std::to_string(static_cast<int>(g_heroX * 10)) + "," +
+                       std::to_string(static_cast<int>(g_heroZ * 10)) + ")";
     return env->NewStringUTF(info.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_toystory3_nativeport_MainActivity_onSurfaceCreated(JNIEnv*, jobject) {
-    glClearColor(0.14f, 0.26f, 0.44f, 1.0f);
+    glClearColor(0.14f, 0.28f, 0.48f, 1.0f);
     glEnable(GL_DEPTH_TEST);
 
     g_prog = glCreateProgram();
@@ -167,40 +194,38 @@ Java_com_toystory3_nativeport_MainActivity_onDrawFrame(JNIEnv*, jobject) {
         g_buzzTex = CreateTextureFromRgba(g_buzzDpp.textureRgba, g_buzzDpp.texW, g_buzzDpp.texH);
     }
 
-    g_playerY += g_velY;
-    if (g_playerY > 0.0f) g_velY -= 0.008f;
-    else { g_playerY = 0.0f; g_velY = 0.0f; }
+    // Fisika gravitasi lompat Buzz
+    g_heroY += g_velY;
+    if (g_heroY > 0.0f) g_velY -= 0.01f;
+    else { g_heroY = 0.0f; g_velY = 0.0f; }
 
-    const DppHeaderInfo& activePkg = g_showWorld ? g_advenDpp : g_buzzDpp;
-    GLuint activeTex = g_showWorld ? g_advenTex : g_buzzTex;
+    if (g_laserTimer > 0) g_laserTimer--;
 
-    if (g_prog != 0 && !activePkg.vertices.empty() && !activePkg.indices.empty()) {
+    // Cek jarak Buzz dengan Bintang Koleksi
+    float distStar = std::hypot(g_heroX - g_starX, g_heroZ - g_starZ);
+    if (distStar < 0.85f || (g_laserTimer > 0 && distStar < 2.2f)) {
+        g_starScore += 10;
+        g_starX = std::sin(static_cast<float>(g_starScore)) * 2.5f;
+        g_starZ = std::cos(static_cast<float>(g_starScore)) * 2.5f;
+    }
+
+    if (g_prog != 0) {
         glUseProgram(g_prog);
         float aspect = (g_screenH > 0) ? static_cast<float>(g_screenW) / g_screenH : 1.77f;
-        glUniform1f(glGetUniformLocation(g_prog, "uYaw"), g_yaw);
+        glUniform1f(glGetUniformLocation(g_prog, "uYaw"), g_camYaw);
         glUniform1f(glGetUniformLocation(g_prog, "uAspect"), aspect);
-        glUniform3f(glGetUniformLocation(g_prog, "uCamOffset"), g_playerX, -0.25f - g_playerY, g_playerZ);
-        glUniform3f(glGetUniformLocation(g_prog, "uBaseColor"),
-                    g_showWorld ? 0.86f : 0.42f,
-                    g_showWorld ? 0.72f : 0.92f,
-                    g_showWorld ? 0.46f : 0.36f);
+        // Kamera orang ketiga mengikuti posisi Buzz
+        glUniform3f(glGetUniformLocation(g_prog, "uCamPos"), g_heroX, 0.35f + g_heroY * 0.4f, g_heroZ);
 
-        if (activeTex != 0) {
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, activeTex);
-        }
+        // 1. Render Arena Level (ADVEN1.DPP)
+        DrawMesh(g_advenDpp, g_advenTex, 0.0f, -0.5f, 0.0f, 0.85f, 0.72f, 0.48f);
 
-        glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-        glBufferData(GL_ARRAY_BUFFER, activePkg.vertices.size() * sizeof(float), activePkg.vertices.data(), GL_DYNAMIC_DRAW);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ebo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, activePkg.indices.size() * sizeof(uint16_t), activePkg.indices.data(), GL_DYNAMIC_DRAW);
+        // 2. Render Karakter Buzz (BUZZST.DPP) di posisi pemain
+        float rHero = (g_laserTimer > 0) ? 1.0f : 0.40f;
+        DrawMesh(g_buzzDpp, g_buzzTex, g_heroX, g_heroY, g_heroZ, rHero, 0.95f, 0.38f);
 
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), nullptr);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(3 * sizeof(float)));
-
-        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(activePkg.indices.size()), GL_UNSIGNED_SHORT, nullptr);
+        // 3. Render Target Bintang di dalam arena
+        DrawMesh(g_buzzDpp, g_buzzTex, g_starX, 0.15f, g_starZ, 1.0f, 0.85f, 0.10f);
     }
 
     // Render HUD & VirtualPad
@@ -227,16 +252,16 @@ Java_com_toystory3_nativeport_MainActivity_onDrawFrame(JNIEnv*, jobject) {
                 if (w.name == "LeftStick") {
                     float relX = (g_touchX - (w.x + w.w * 0.5f)) / (w.w * 0.5f);
                     float relY = (g_touchY - (w.y + w.h * 0.5f)) / (w.h * 0.5f);
-                    g_playerX -= relX * 0.05f;
-                    g_playerZ = std::max(0.4f, g_playerZ + relY * 0.05f);
+                    float moveSpeed = 0.06f;
+                    g_heroX += (relX * std::cos(g_camYaw) + relY * std::sin(g_camYaw)) * moveSpeed;
+                    g_heroZ += (-relY * std::cos(g_camYaw) + relX * std::sin(g_camYaw)) * moveSpeed;
                 } else if (w.name == "RightStick") {
                     float relX = (g_touchX - (w.x + w.w * 0.5f)) / (w.w * 0.5f);
-                    g_yaw += relX * 0.05f;
-                } else if (w.name == "Jump" && g_playerY == 0.0f) {
-                    g_velY = 0.12f;
-                } else if (w.name == "Action") {
-                    g_showWorld = !g_showWorld;
-                    g_isTouching = false;
+                    g_camYaw += relX * 0.05f;
+                } else if (w.name == "Jump" && g_heroY == 0.0f) {
+                    g_velY = 0.14f;
+                } else if (w.name == "Laser" || w.name == "Action") {
+                    g_laserTimer = 12;
                 }
             }
 
@@ -254,5 +279,5 @@ Java_com_toystory3_nativeport_MainActivity_onDrawFrame(JNIEnv*, jobject) {
     }
     glDisable(GL_SCISSOR_TEST);
     glEnable(GL_DEPTH_TEST);
-    glClearColor(0.14f, 0.26f, 0.44f, 1.0f);
+    glClearColor(0.14f, 0.28f, 0.48f, 1.0f);
 }
