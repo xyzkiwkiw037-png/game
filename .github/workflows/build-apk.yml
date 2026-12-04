@@ -18,9 +18,10 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Accept Licenses & Install NDK + CMake
+      - name: Configure SDK & Install NDK
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
           yes | sdkmanager --licenses || true
           sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
 
