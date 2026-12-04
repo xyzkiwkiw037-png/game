@@ -1,11 +1,12 @@
 package com.toystory3.nativeport;
 
+import android.graphics.Color;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.os.Environment;
+import android.view.MotionEvent;
 import android.widget.FrameLayout;
 import android.widget.TextView;
-import android.graphics.Color;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 import androidx.appcompat.app.AppCompatActivity;
@@ -15,13 +16,16 @@ public class MainActivity extends AppCompatActivity {
         System.loadLibrary("ts3native");
     }
 
+    private String baseStatus = "";
+    private TextView overlayStatus;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
         String usrdirPath = Environment.getExternalStorageDirectory().getAbsolutePath()
                 + "/ToyStory3_Extracted/PSP_GAME/USRDIR";
-        String status = startEngine(usrdirPath);
+        baseStatus = startEngine(usrdirPath);
 
         FrameLayout root = new FrameLayout(this);
 
@@ -42,9 +46,10 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        TextView overlayStatus = new TextView(this);
-        overlayStatus.setText(status);
+        overlayStatus = new TextView(this);
+        overlayStatus.setText(baseStatus + "\nInput Aktif: NONE");
         overlayStatus.setTextColor(Color.WHITE);
+        overlayStatus.setTextSize(13f);
         overlayStatus.setPadding(24, 24, 24, 24);
 
         root.addView(glView);
@@ -52,7 +57,19 @@ public class MainActivity extends AppCompatActivity {
         setContentView(root);
     }
 
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        boolean down = (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE);
+        String active = onTouchInput(event.getX(), event.getY(), down);
+        if (overlayStatus != null) {
+            overlayStatus.setText(baseStatus + "\nInput Aktif: " + active);
+        }
+        return true;
+    }
+
     public native String startEngine(String usrdirPath);
+    public native String onTouchInput(float x, float y, boolean down);
     public native void onSurfaceCreated();
     public native void onSurfaceChanged(int width, int height);
     public native void onDrawFrame();
