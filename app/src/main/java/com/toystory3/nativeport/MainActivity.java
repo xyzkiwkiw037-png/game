@@ -82,6 +82,37 @@ public class MainActivity extends Activity {
 
         root.addView(glView);
         root.addView(uiLayer);
+        
+        LinearLayout menuBox = new LinearLayout(this);
+        menuBox.setOrientation(LinearLayout.VERTICAL);
+        menuBox.setGravity(Gravity.CENTER);
+
+        Button btnBuzz = new Button(this);
+        btnBuzz.setText("NEW GAME - BUZZ LIGHTYEAR");
+        btnBuzz.setTextSize(16f);
+
+        Button btnWoody = new Button(this);
+        btnWoody.setText("NEW GAME - SHERIFF WOODY");
+        btnWoody.setTextSize(16f);
+
+        btnBuzz.setOnClickListener(v -> {
+            startNewGameNative(0);
+            menuBox.setVisibility(View.GONE);
+            btnPickFolder.setVisibility(View.GONE);
+        });
+        btnWoody.setOnClickListener(v -> {
+            startNewGameNative(1);
+            menuBox.setVisibility(View.GONE);
+            btnPickFolder.setVisibility(View.GONE);
+        });
+
+        menuBox.addView(btnBuzz);
+        menuBox.addView(btnWoody);
+        root.addView(menuBox, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER));
+
         setContentView(root);
 
         refreshEngineState();
@@ -214,4 +245,5 @@ public class MainActivity extends Activity {
     public native void onSurfaceCreated();
     public native void onSurfaceChanged(int width, int height);
     public native void onDrawFrame();
+    public native void startNewGameNative(int charMode);
 }
